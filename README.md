@@ -14,6 +14,7 @@
 - 끄기·종료·시간 만료 때 `disablesleep 0`으로 원복. `launchctl bootout`·로그아웃의 SIGTERM도 잡아서 원복.
 - 크래시 등으로 `disablesleep 1`이 남아 있으면 **다음 실행(로그인) 때 자동 청소**. 앱은 항상 꺼진 상태로 시작(‘로그인하면 자동 켜기’를 체크한 맥만 예외 — 켜진 채로 시작).
 - caffeinate는 `-w <앱 pid>`로 앱과 운명 공동체 — 앱이 죽으면 같이 종료.
+- **늘 하나만 실행**(계정마다): 이미 떠 있으면 새로 뜬 쪽은 아무것도 건드리지 않고 바로 종료(`~/Library/Application Support/com.akf0526.dopamine/instance.lock`에 flock — 앱이 죽으면 잠금도 자동으로 풀림). 로그인 때 앱을 띄우는 게 둘이어도 알약은 하나. 서로 모르는 두 인스턴스가 잠자기 설정을 엇갈리게 바꿔서 채워진 알약인데도 뚜껑을 닫으면 잠드는 일도 없음.
 - 켜기에 실패하면(암호 취소 등) 어중간한 상태 없이 완전히 꺼진 상태 유지.
 - ⚠️ **켠 채로 가방에 넣지 말 것** (발열·배터리). 충전기는 필수가 아니고 배터리 절약용 권장.
 
@@ -33,8 +34,10 @@ cd dopamine
 ```
 설치물: `~/Applications/도파민.app` + `~/Library/LaunchAgents/com.akf0526.dopamine.plist`(로그인 때 자동 시작, 꺼진 상태로) + `/etc/sudoers.d/dopamine`(최초 1회). 업데이트는 `git pull` 후 `./install.sh` 다시 실행. `swift build`가 안 되는 맥에서는 `swiftc`로 직접 빌드하는 대체 경로를 자동으로 시도.
 
+같은 앱을 띄우는 다른 이름의 LaunchAgent(예: 라벨만 바꾼 옛 사본)가 있으면 설치 때 내리고 `~/Library/LaunchAgents/.dopamine-retired/`로 옮김(지우지 않음). 그대로 두면 로그인할 때마다 앱이 두 번 실행됨. 판별은 실행 파일이 든 앱의 번들 ID로 해서 라벨·파일 이름이 뭐든 잡힘.
+
 ## 구조
-- `Sources/Dopamine/` — 메뉴바 앱(AppKit, 서드파티 의존성 0). `main`/`AppController`/`Awake`(caffeinate)/`LidMode`(pmset).
+- `Sources/Dopamine/` — 메뉴바 앱(AppKit, 서드파티 의존성 0). `main`/`AppController`/`Awake`(caffeinate)/`LidMode`(pmset)/`SingleInstance`(중복 실행 방지).
 - `bundle/` — 앱 Info.plist + LaunchAgent plist + sudoers 템플릿.
 - 메뉴바 구조는 [claude-pace](https://github.com/h6dr-git/claude-pace)에서 재사용.
 
@@ -42,9 +45,12 @@ cd dopamine
 ```sh
 launchctl bootout "gui/$(id -u)/com.akf0526.dopamine"
 rm -rf "$HOME/Applications/도파민.app" ~/Library/LaunchAgents/com.akf0526.dopamine.plist
+rm -rf "$HOME/Library/Application Support/com.akf0526.dopamine"
+rm -rf ~/Library/LaunchAgents/.dopamine-retired
 sudo rm -f /etc/sudoers.d/dopamine
 sudo pmset -a disablesleep 0   # 켜진 채였다면 원복
 ```
+`Application Support/com.akf0526.dopamine`에는 중복 실행 방지 잠금 파일이, `.dopamine-retired`에는 install.sh가 치워 둔 옛 LaunchAgent가 들어 있음(없으면 그냥 넘어감).
 
 ## 만든 방식
 기능·안전장치 결정과 실사용 검증은 직접, 코드는 AI 코딩 도구(Claude Code)로 작성.
