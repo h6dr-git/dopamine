@@ -71,13 +71,50 @@ APPLESCRIPT
   rm -f "$SUDOERS_SRC"
 fi
 
+plist_get() { /usr/libexec/PlistBuddy -c "Print :$1" "$2" 2>/dev/null; }
+
+# 같은 앱을 띄우는 다른 이름의 LaunchAgent를 치운다. 라벨만 바꾼 옛 사본이 남아 있으면
+# 로그인할 때마다 앱이 두 번 떠서 메뉴바 알약이 두 개가 된다.
+# 판별: 실행 파일이 든 앱 번들의 번들 ID가 도파민 것인지 — 라벨·파일 이름·설치 위치와 무관하게 잡힌다.
+# 지우지 않고 ~/Library/LaunchAgents/.dopamine-retired/ 로 옮긴다(launchd는 하위 폴더를 읽지 않는다).
+# 되돌리기: 그 파일을 ~/Library/LaunchAgents/ 로 다시 옮기고 launchctl bootstrap "gui/$(id -u)" <파일>.
+retire_duplicate_agents() {
+  local bundle_id other prog label retired="$HOME/Library/LaunchAgents/.dopamine-retired"
+  bundle_id="$(plist_get CFBundleIdentifier "$ROOT/bundle/Info.plist")"
+  for other in "$HOME"/Library/LaunchAgents/*.plist(N); do
+    [ "$other" = "$PLIST" ] && continue
+    prog="$(plist_get ProgramArguments:0 "$other" || plist_get Program "$other" || true)"
+    [[ "$prog" == */Contents/MacOS/* ]] || continue
+    [ "$(plist_get CFBundleIdentifier "${prog%/MacOS/*}/Info.plist" || true)" = "$bundle_id" ] || continue
+    label="$(plist_get Label "$other" || true)"
+    [ -n "$label" ] && launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
+    mkdir -p "$retired"
+    mv -f "$other" "$retired/"
+    echo "→ 같은 앱을 띄우던 다른 LaunchAgent 정리: ${other:t} → ${retired:t}/"
+  done
+  return 0
+}
+
 mkdir -p "$HOME/Library/LaunchAgents"
+retire_duplicate_agents
 render "$ROOT/bundle/$LABEL.plist" > "$PLIST"
 launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
-for i in {1..25}; do   # 이전 인스턴스 정리가 끝나기 전에 bootstrap하면 EIO
-  launchctl print "gui/$(id -u)/$LABEL" >/dev/null 2>&1 || break
+# launchd 밖에서 띄운 인스턴스도 끝낸다(SIGTERM → 잠자기 설정 원복 후 종료). 잠금이 계정별이라 이 계정 것만.
+pkill -TERM -U "$(id -u)" -x Dopamine 2>/dev/null || true
+# 이전 인스턴스가 완전히 끝나기 전에 bootstrap하면 EIO가 나거나, 새 앱이 '이미 실행 중'으로 보고 바로 끝나 버린다.
+for i in {1..25}; do
+  launchctl print "gui/$(id -u)/$LABEL" >/dev/null 2>&1 || pgrep -U "$(id -u)" -x Dopamine >/dev/null || break
   sleep 0.2
 done
 launchctl bootstrap "gui/$(id -u)" "$PLIST"
 
-echo "OK — 메뉴바에 💊 아이콘이 떴는지 확인하세요."
+# 새 앱이 실제로 떠 있을 때만 OK. 이전 도파민이 위 5초 안에 안 끝나면(예: 앱이 띄운 암호 창이 열려 있을 때)
+# 새 앱은 잠금에 막혀 바로 끝나고, 나중에 옛 앱마저 끝나면 알약이 하나도 안 남는다 — 그때는 알려 준다.
+sleep 1
+state="$(launchctl print "gui/$(id -u)/$LABEL" 2>/dev/null || true)"
+if [[ "$state" == *"state = running"* ]]; then
+  echo "OK — 메뉴바에 💊 아이콘이 떴는지 확인하세요."
+else
+  echo "⚠️ 새 도파민이 뜨지 못했어요 — 이전 도파민이 아직 안 끝난 것 같아요(열린 암호 창 등). 그 창을 닫고 install.sh를 다시 실행하세요."
+  exit 1
+fi
