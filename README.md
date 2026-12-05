@@ -48,9 +48,9 @@ rm -rf "$HOME/Applications/도파민.app" ~/Library/LaunchAgents/com.akf0526.dop
 rm -rf "$HOME/Library/Application Support/com.akf0526.dopamine"
 rm -rf ~/Library/LaunchAgents/.dopamine-retired
 sudo rm -f /etc/sudoers.d/dopamine
-sudo pmset -a disablesleep 0   # 켜진 채였다면 원복
+sudo pmset -a disablesleep 0
 ```
-`Application Support/com.akf0526.dopamine`에는 중복 실행 방지 잠금 파일이, `.dopamine-retired`에는 install.sh가 치워 둔 옛 LaunchAgent가 들어 있음(없으면 그냥 넘어감).
+`Application Support/com.akf0526.dopamine`에는 중복 실행 방지 잠금 파일이, `.dopamine-retired`에는 install.sh가 치워 둔 옛 LaunchAgent가 들어 있음(없으면 그냥 넘어감). 마지막 `pmset` 줄은 켜진 채였다면 원복.
 
 ## 만든 방식
 기능·안전장치 결정과 실사용 검증은 직접, 코드는 AI 코딩 도구(Claude Code)로 작성.
