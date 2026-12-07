@@ -51,7 +51,16 @@ fi
 mkdir -p "$APP/Contents/MacOS"
 cp -f "$ROOT/bundle/Info.plist" "$APP/Contents/Info.plist"
 cp -f "$ROOT/.build/release/Dopamine" "$APP/Contents/MacOS/Dopamine"
+# 앱 아이콘: build-icon.sh가 bundle/AppIcon.icon(Icon Composer 원본)을 컴파일해 둔 결과물이라 Xcode 없이도 설치된다.
+# 서명에 포함되도록 서명 전에 넣고, 이전 설치의 찌꺼기가 남지 않게 통째로 교체한다.
+if [ -d "$ROOT/bundle/Resources" ]; then
+  rm -rf "$APP/Contents/Resources"
+  cp -R "$ROOT/bundle/Resources" "$APP/Contents/Resources"
+fi
 codesign --force -s - "$APP"
+# Finder·Spotlight가 예전(빈) 아이콘을 붙들고 있지 않게 번들을 다시 등록한다.
+touch "$APP"
+/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$APP" || true
 
 # 뚜껑 닫기 모드(pmset disablesleep)를 암호 없이 켜고 끄기 위한 sudoers 규칙.
 # 최초 1회 관리자 암호 창이 뜬다. visudo 검증 통과본만 설치된다.
