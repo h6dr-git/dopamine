@@ -165,8 +165,16 @@ final class AppController: NSObject, NSApplicationDelegate {
         for name in on ? ["pill.fill", "bolt.fill"] : ["pill", "bolt"] {
             if let img = NSImage(systemSymbolName: name, accessibilityDescription: desc) {
                 let sized = img.withSymbolConfiguration(.init(pointSize: 15, weight: .medium)) ?? img
-                sized.isTemplate = true
-                return sized
+                // SF Symbol(pill/pill.fill 등)의 NSSymbolImageRep은 실제 글리프 높이보다 좁은
+                // 타이포그래피 alignmentRect(높이 ~10.5pt)를 보고해 NSStatusBarButton이 위아래를
+                // 잘라 그린다. drawingHandler로 감싸면 alignmentRect가 전체 크기와 일치해 잘리지 않는다.
+                let wrapped = NSImage(size: sized.size, flipped: false) { rect in
+                    sized.draw(in: rect)
+                    return true
+                }
+                wrapped.isTemplate = true
+                wrapped.accessibilityDescription = desc
+                return wrapped
             }
         }
         // No SF Symbol available: draw a letter so the item is still visible.
