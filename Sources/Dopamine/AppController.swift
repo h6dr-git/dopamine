@@ -8,6 +8,7 @@ final class AppController: NSObject, NSApplicationDelegate {
     private var offDeadline: Date?
     private var offTimer: Timer?
     private var tickTimer: Timer?
+    private var syncTimer: Timer?
     private var signalSources: [DispatchSourceSignal] = []
 
     // 허브용 옵션: 로그인(=앱 시작)할 때 자동으로 켜기. 맥마다 따로 저장된다
@@ -38,11 +39,16 @@ final class AppController: NSObject, NSApplicationDelegate {
                 LidMode.set(false)
                 if LidMode.isOn {             // couldn't clear (sudoers 없음) — show the truth
                     lidOn = true
+                    awake.turnOn()
                 }
             }
         }
 
-        awake.onUnexpectedExit = { [weak self] in self?.render() }
+        awake.onUnexpectedExit = { [weak self] in self?.syncWithSystemState() }
+
+        let wsnc = NSWorkspace.shared.notificationCenter
+        wsnc.addObserver(self, selector: #selector(handleWillPowerOff), name: NSWorkspace.willPowerOffNotification, object: nil)
+        wsnc.addObserver(self, selector: #selector(handleDidWake), name: NSWorkspace.didWakeNotification, object: nil)
 
         // Scriptable controls + clean SIGTERM. Cocoa doesn't run
         // applicationWillTerminate on a bare SIGTERM (launchctl bootout,
@@ -60,11 +66,20 @@ final class AppController: NSObject, NSApplicationDelegate {
             turnOn(for: nil, interactive: false)
         }
 
+        updateSyncTimer()
         render()
     }
 
     func applicationWillTerminate(_ notification: Notification) {
         turnOff(interactive: false)
+    }
+
+    @objc private func handleWillPowerOff() {
+        turnOff(interactive: false)
+    }
+
+    @objc private func handleDidWake() {
+        syncWithSystemState()
     }
 
     private func installSignal(_ sig: Int32, handler: @escaping () -> Void) {
@@ -89,6 +104,7 @@ final class AppController: NSObject, NSApplicationDelegate {
     }
 
     @objc private func toggle() {
+        syncWithSystemState()
         if isOn { turnOff(interactive: true) } else { turnOn(for: nil) }
     }
 
@@ -118,17 +134,43 @@ final class AppController: NSObject, NSApplicationDelegate {
         if onSince == nil { onSince = Date() }
         awake.turnOn()
         schedule(seconds)
+        updateSyncTimer()
         render()
     }
 
+    // disablesleep 원복에 실패하면(sudoers 없음 + 암호 취소 등) awake와 타이머도
+    // 건드리지 않아 UI와 실제 상태가 엇갈리지 않게 한다.
     private func turnOff(interactive: Bool) {
-        awake.turnOff()
-        if lidOn, LidMode.set(false, interactive: interactive) {
+        if lidOn {
+            guard LidMode.set(false, interactive: interactive) else { render(); return }
             lidOn = false
         }
-        if !lidOn { onSince = nil }           // clear 실패 시엔 켜짐으로 계속 표시
+        awake.turnOff()
+        onSince = nil
         schedule(nil)
+        updateSyncTimer()
         render()
+    }
+
+    // 외부에서 `pmset disablesleep 0`으로 바뀌었거나 `caffeinate`가 죽었을 때
+    // 메모리 상태를 실제 시스템 상태에 맞춘다('채워진 알약 = 뚜껑 닫아도 안전' 유지).
+    private func syncWithSystemState() {
+        let actualLid = LidMode.isOn
+        if lidOn != actualLid {
+            lidOn = actualLid
+            if !actualLid {
+                awake.turnOff()
+                onSince = nil
+                schedule(nil)
+            } else if !awake.isOn {
+                awake.turnOn()
+            }
+            updateSyncTimer()
+            render()
+        } else if lidOn && !awake.isOn {
+            awake.turnOn()
+            render()
+        }
     }
 
     private func schedule(_ seconds: TimeInterval?) {
@@ -142,17 +184,34 @@ final class AppController: NSObject, NSApplicationDelegate {
         }
         off.tolerance = 5
         offTimer = off
-        let tick = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
-            self?.render()                     // 툴팁의 남은 시간 갱신
+        let tick = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
+            self?.render()                     // 메뉴바·툴팁의 남은 시간 갱신
         }
-        tick.tolerance = 10
+        tick.tolerance = 5
         tickTimer = tick
+    }
+
+    private func updateSyncTimer() {
+        if lidOn {
+            guard syncTimer == nil else { return }
+            let timer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
+                self?.syncWithSystemState()
+            }
+            timer.tolerance = 15
+            syncTimer = timer
+        } else {
+            syncTimer?.invalidate()
+            syncTimer = nil
+        }
     }
 
     // MARK: - 표시
 
     private func render() {
-        statusItem.button?.image = Self.icon(on: isOn)
+        let badge: String? = (isOn && offDeadline != nil) ? Self.compactRemaining(to: offDeadline!) : nil
+        statusItem.length = badge == nil ? NSStatusItem.squareLength : NSStatusItem.variableLength
+        statusItem.button?.image = Self.icon(on: isOn, badge: badge)
+
         var tip = isOn ? "도파민 켜짐 — 뚜껑 닫아도 안 잠듦" : "도파민 꺼짐 — 평소대로 잠듦"
         if isOn, let d = offDeadline { tip += " · \(Self.hhmm(d))까지" }
         if autoOnAtLogin { tip += " · 로그인하면 자동 켜기" }
@@ -160,23 +219,50 @@ final class AppController: NSObject, NSApplicationDelegate {
         statusItem.button?.toolTip = tip
     }
 
-    private static func icon(on: Bool) -> NSImage {
+    private static func icon(on: Bool, badge: String? = nil) -> NSImage {
         let desc = on ? "도파민 켜짐" : "도파민 꺼짐"
+        var symbol: NSImage?
         for name in on ? ["pill.fill", "bolt.fill"] : ["pill", "bolt"] {
             if let img = NSImage(systemSymbolName: name, accessibilityDescription: desc) {
-                let sized = img.withSymbolConfiguration(.init(pointSize: 15, weight: .medium)) ?? img
-                // SF Symbol(pill/pill.fill 등)의 NSSymbolImageRep은 실제 글리프 높이보다 좁은
-                // 타이포그래피 alignmentRect(높이 ~10.5pt)를 보고해 NSStatusBarButton이 위아래를
-                // 잘라 그린다. drawingHandler로 감싸면 alignmentRect가 전체 크기와 일치해 잘리지 않는다.
-                let wrapped = NSImage(size: sized.size, flipped: false) { rect in
-                    sized.draw(in: rect)
+                symbol = img.withSymbolConfiguration(.init(pointSize: 15, weight: .medium)) ?? img
+                break
+            }
+        }
+
+        if let sized = symbol {
+            // SF Symbol(pill/pill.fill 등)의 NSSymbolImageRep은 실제 글리프 높이보다 좁은
+            // 타이포그래피 alignmentRect(높이 ~10.5pt)를 보고해 NSStatusBarButton이 위아래를
+            // 잘라 그린다. drawingHandler로 감싸면 alignmentRect가 전체 크기와 일치해 잘리지 않는다.
+            if let badge {
+                let attrs: [NSAttributedString.Key: Any] = [
+                    .font: NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .medium),
+                    .foregroundColor: NSColor.black,
+                ]
+                let label = NSAttributedString(string: badge, attributes: attrs)
+                let textSize = label.size()
+                let gap: CGFloat = 2
+                let height = max(sized.size.height, ceil(textSize.height))
+                let width = ceil(sized.size.width + gap + textSize.width)
+                let wrapped = NSImage(size: NSSize(width: width, height: height), flipped: false) { _ in
+                    sized.draw(in: NSRect(x: 0, y: (height - sized.size.height) / 2,
+                                          width: sized.size.width, height: sized.size.height))
+                    label.draw(at: NSPoint(x: sized.size.width + gap, y: (height - textSize.height) / 2))
                     return true
                 }
                 wrapped.isTemplate = true
-                wrapped.accessibilityDescription = desc
+                wrapped.accessibilityDescription = "\(desc) \(badge)"
                 return wrapped
             }
+
+            let wrapped = NSImage(size: sized.size, flipped: false) { rect in
+                sized.draw(in: rect)
+                return true
+            }
+            wrapped.isTemplate = true
+            wrapped.accessibilityDescription = desc
+            return wrapped
         }
+
         // No SF Symbol available: draw a letter so the item is still visible.
         let img = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { rect in
             let s = NSAttributedString(string: "D", attributes: [
@@ -192,6 +278,8 @@ final class AppController: NSObject, NSApplicationDelegate {
     }
 
     private func showMenu() {
+        syncWithSystemState()
+
         let menu = NSMenu()
         menu.autoenablesItems = false
 
@@ -231,8 +319,16 @@ final class AppController: NSObject, NSApplicationDelegate {
     }
 
     private func remainingText(to d: Date) -> String {
-        let m = max(0, Int(d.timeIntervalSinceNow / 60))
-        return m >= 60 ? "\(m / 60)시간 \(m % 60)분" : "\(m)분"
+        let m = max(0, Int(ceil(d.timeIntervalSinceNow / 60)))
+        if m >= 60 {
+            return m % 60 == 0 ? "\(m / 60)시간" : "\(m / 60)시간 \(m % 60)분"
+        }
+        return "\(m)분"
+    }
+
+    private static func compactRemaining(to d: Date) -> String {
+        let m = max(1, Int(ceil(d.timeIntervalSinceNow / 60)))
+        return m >= 60 ? String(format: "%d:%02d", m / 60, m % 60) : "\(m)m"
     }
 
     private static func hhmm(_ d: Date) -> String {

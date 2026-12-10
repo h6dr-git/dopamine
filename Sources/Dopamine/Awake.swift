@@ -1,14 +1,15 @@
 import Foundation
 
-// Holds the Mac awake by running `caffeinate -dis` (display + idle + system).
-// `-w <our pid>` ties the child's lifetime to this app: if the app dies for any
-// reason, caffeinate exits with it and the Mac returns to its normal sleep policy.
+// Holds the Mac awake by running `caffeinate -is` (idle + system, letting the
+// display sleep normally). `-w <our pid>` ties the child's lifetime to this app:
+// if the app dies for any reason, caffeinate exits with it and the Mac returns
+// to its normal sleep policy.
 final class Awake {
     private var process: Process?
     private(set) var startedAt: Date?
 
     // Fired on the main thread when caffeinate dies while we thought it was on
-    // (e.g. killed externally), so the UI can drop back to "off".
+    // (e.g. killed externally), so the controller can re-sync or heal.
     var onUnexpectedExit: (() -> Void)?
 
     var isOn: Bool { process?.isRunning == true }
@@ -17,7 +18,7 @@ final class Awake {
         guard !isOn else { return }
         let p = Process()
         p.executableURL = URL(fileURLWithPath: "/usr/bin/caffeinate")
-        p.arguments = ["-dis", "-w", String(ProcessInfo.processInfo.processIdentifier)]
+        p.arguments = ["-is", "-w", String(ProcessInfo.processInfo.processIdentifier)]
         p.terminationHandler = { [weak self] proc in
             DispatchQueue.main.async {
                 guard let self, self.process === proc else { return }
