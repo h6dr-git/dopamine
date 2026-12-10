@@ -4,7 +4,7 @@
 
 ## 동작
 - **왼클릭**: 토글. 켜짐 = 채워진 알약(💊 fill), 꺼짐 = 빈 알약(outline).
-- **오른클릭(또는 ⌃클릭)**: 상태 · 켜기/끄기 · **1시간만/3시간만 켜기**(끝나면 자동 꺼짐, 작동 중엔 메뉴바에 남은 시간 표시) · **로그인하면 자동 켜기(허브용)** · 종료.
+- **오른클릭(또는 ⌃클릭)**: 컴팩트 팝오버 열기 — 메인 토글 스위치 · **로터리 타이머 다이얼**(1바퀴 = 1시간, 5분 단위, 뱅글뱅글 돌려 최대 12시간까지 설정 · 트랙패드 스크롤 및 햅틱 지원 · 작동 중엔 메뉴바에 남은 시간 표시) · **로그인 시 자동 켜기(허브용)** 설정 카드 · 종료(`⌘Q`).
 - **로그인하면 자동 켜기 (허브용)**: 체크하면 바로 켜지고, 이후 앱이 뜰 때마다(로그인·재시동·`install.sh` 재실행) 암호 없이 자동으로 켜짐. **sudoers 규칙(아래 권한)이 있어야 함**(없으면 암호를 묻지 않고 꺼진 채로 시작). 맥마다 따로 저장(`defaults read com.akf0526.dopamine autoOnAtLogin`) — 집에 늘 켜 두는 맥 같은 허브용 맥에서만 체크. 체크 해제는 다음 실행부터 적용(지금 상태는 그대로, 끄기는 클릭). 재시동 후 로그인 화면에서 멈춰 있으면 로그인 전까지 앱이 안 뜨므로, 그때는 뚜껑 열고 로그인 1회.
 - **켜짐** = ① `pmset -a disablesleep 1` — 뚜껑을 닫아도 시스템이 안 잠듦(root 필요) + ② `caffeinate -is` — 뚜껑 열어 둔 동안 유휴 잠자기만 방지(화면은 macOS 평소 설정대로 알아서 꺼짐).
 - **전원 무관**: 충전기 없이 **배터리로도 그대로 유지**. `SleepDisabled`는 시스템 전역 플래그라서(충전기가 필요한 건 애플 공식 closed-display 모드 쪽). 배터리는 계속 줄고, 잔량이 바닥나면 그때는 잠듦.
@@ -38,7 +38,7 @@ cd dopamine
 같은 앱을 띄우는 다른 이름의 LaunchAgent(예: 라벨만 바꾼 옛 사본)가 있으면 설치 때 내리고 `~/Library/LaunchAgents/.dopamine-retired/`로 옮김(지우지 않음). 그대로 두면 로그인할 때마다 앱이 두 번 실행됨. 판별은 실행 파일이 든 앱의 번들 ID로 해서 라벨·파일 이름이 뭐든 잡힘.
 
 ## 구조
-- `Sources/Dopamine/` — 메뉴바 앱(AppKit, 서드파티 의존성 0). `main`/`AppController`/`Awake`(caffeinate)/`LidMode`(pmset)/`SingleInstance`(중복 실행 방지).
+- `Sources/Dopamine/` — 메뉴바 앱(AppKit, 서드파티 의존성 0). `main`/`AppController`/`PopoverController`(팝오버·로터리 타이머 다이얼)/`Awake`(caffeinate)/`LidMode`(pmset)/`SingleInstance`(중복 실행 방지).
 - `bundle/` — 앱 Info.plist + LaunchAgent plist + sudoers 템플릿 + 앱 아이콘(`AppIcon.icon` 원본, `Resources/` 컴파일본).
 - 메뉴바 구조는 [claude-pace](https://github.com/h6dr-git/claude-pace)에서 재사용.
 

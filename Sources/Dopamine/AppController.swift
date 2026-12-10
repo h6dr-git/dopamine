@@ -1,8 +1,14 @@
 import AppKit
 
-final class AppController: NSObject, NSApplicationDelegate {
+final class AppController: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var statusItem: NSStatusItem!
     private let awake = Awake()
+    private lazy var popoverController = PopoverViewController()
+    private lazy var popover: NSPopover = makePopover()
+    private var globalClickMonitor: Any?
+    private var localKeyMonitor: Any?
+    private var popoverClockTimer: Timer?
+
     private var lidOn = false                 // our intent: we set disablesleep=1
     private var onSince: Date?
     private var offDeadline: Date?
@@ -97,8 +103,13 @@ final class AppController: NSObject, NSApplicationDelegate {
     @objc private func clicked() {
         let event = NSApp.currentEvent
         if event?.type == .rightMouseUp || event?.modifierFlags.contains(.control) == true {
-            showMenu()
+            if popover.isShown {
+                closePopover()
+            } else {
+                showPopover()
+            }
         } else {
+            if popover.isShown { closePopover() }
             toggle()
         }
     }
@@ -106,24 +117,6 @@ final class AppController: NSObject, NSApplicationDelegate {
     @objc private func toggle() {
         syncWithSystemState()
         if isOn { turnOff(interactive: true) } else { turnOn(for: nil) }
-    }
-
-    @objc private func turnOnInfinite() { turnOn(for: nil) }
-
-    @objc private func turnOnTimed(_ sender: NSMenuItem) { turnOn(for: TimeInterval(sender.tag)) }
-
-    @objc private func turnOffFromMenu() { turnOff(interactive: true) }
-
-    @objc private func quit() { NSApp.terminate(nil) }    // willTerminate가 원복
-
-    // 체크하면 지금 바로 켜고, 이후 로그인(재시동 포함)할 때마다 자동으로 켠다.
-    // 체크 해제는 다음 로그인부터 적용 — 지금 켜진 상태는 그대로 둔다(끄기는 클릭).
-    @objc private func toggleAutoOn() {
-        autoOnAtLogin.toggle()
-        if autoOnAtLogin && !isOn {
-            turnOn(for: nil)
-        }
-        render()
     }
 
     // All-or-nothing: if disablesleep can't be set (password cancelled), stay
@@ -205,15 +198,126 @@ final class AppController: NSObject, NSApplicationDelegate {
         }
     }
 
+    // MARK: - 팝오버
+
+    private func makePopover() -> NSPopover {
+        popoverController.onSetPower = { [weak self] on in
+            guard let self else { return }
+            if on { self.turnOn(for: nil) } else { self.turnOff(interactive: true) }
+        }
+        popoverController.onSetTimerMinutes = { [weak self] minutes in
+            guard let self else { return }
+            if minutes > 0 {
+                self.turnOn(for: TimeInterval(minutes * 60))
+            } else if self.isOn {
+                self.turnOn(for: nil)
+            } else {
+                self.render()
+            }
+        }
+        popoverController.onToggleAutoOn = { [weak self] enabled in
+            guard let self else { return }
+            self.autoOnAtLogin = enabled
+            if enabled && !self.isOn {
+                self.turnOn(for: nil)
+            }
+            self.render()
+        }
+        popoverController.onQuit = { [weak self] in
+            self?.closePopover()
+            NSApp.terminate(nil)
+        }
+
+        let p = NSPopover()
+        p.behavior = .transient
+        p.animates = true
+        p.delegate = self
+        p.contentViewController = popoverController
+        return p
+    }
+
+    private func showPopover() {
+        guard let button = statusItem.button else { return }
+        syncWithSystemState()
+        syncPopoverState()
+        popoverController.view.layoutSubtreeIfNeeded()
+        popover.contentSize = popoverController.view.fittingSize
+
+        NSApp.activate(ignoringOtherApps: true)
+        popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        popover.contentViewController?.view.window?.makeKey()
+
+        // LSUIElement 앱은 다른 앱 창을 클릭할 때 transient만으론 닫히지 않는 경우가 있어 글로벌 모니터를 둔다.
+        globalClickMonitor = NSEvent.addGlobalMonitorForEvents(matching: [.leftMouseDown, .rightMouseDown]) { [weak self] _ in
+            self?.closePopover()
+        }
+        localKeyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            if event.keyCode == 53 { // Escape
+                self?.closePopover()
+                return nil
+            }
+            if event.modifierFlags.contains(.command), event.charactersIgnoringModifiers?.lowercased() == "q" {
+                self?.closePopover()
+                NSApp.terminate(nil)
+                return nil
+            }
+            return event
+        }
+        popoverClockTimer = Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { [weak self] _ in
+            self?.syncPopoverState()
+        }
+        popoverClockTimer?.tolerance = 3
+    }
+
+    private func closePopover() {
+        if popover.isShown {
+            popover.performClose(nil)
+        }
+        teardownPopoverMonitors()
+    }
+
+    func popoverDidClose(_ notification: Notification) {
+        teardownPopoverMonitors()
+    }
+
+    private func teardownPopoverMonitors() {
+        if let m = globalClickMonitor {
+            NSEvent.removeMonitor(m)
+            globalClickMonitor = nil
+        }
+        if let m = localKeyMonitor {
+            NSEvent.removeMonitor(m)
+            localKeyMonitor = nil
+        }
+        popoverClockTimer?.invalidate()
+        popoverClockTimer = nil
+    }
+
+    private func syncPopoverState() {
+        popoverController.update(
+            DopamineSnapshot(
+                isOn: isOn,
+                onSince: onSince,
+                offDeadline: offDeadline,
+                autoOnAtLogin: autoOnAtLogin,
+                now: Date()
+            )
+        )
+    }
+
     // MARK: - 표시
 
     private func render() {
+        if popoverController.isViewLoaded {
+            syncPopoverState()
+        }
+
         let badge: String? = (isOn && offDeadline != nil) ? Self.compactRemaining(to: offDeadline!) : nil
         statusItem.length = badge == nil ? NSStatusItem.squareLength : NSStatusItem.variableLength
         statusItem.button?.image = Self.icon(on: isOn, badge: badge)
 
         var tip = isOn ? "도파민 켜짐 — 뚜껑 닫아도 안 잠듦" : "도파민 꺼짐 — 평소대로 잠듦"
-        if isOn, let d = offDeadline { tip += " · \(Self.hhmm(d))까지" }
+        if isOn, let d = offDeadline { tip += " · \(PopoverViewController.hhmm(d))까지" }
         if autoOnAtLogin { tip += " · 로그인하면 자동 켜기" }
         tip += isOn ? " (클릭: 끄기)" : " (클릭: 켜기)"
         statusItem.button?.toolTip = tip
@@ -277,78 +381,8 @@ final class AppController: NSObject, NSApplicationDelegate {
         return img
     }
 
-    private func showMenu() {
-        syncWithSystemState()
-
-        let menu = NSMenu()
-        menu.autoenablesItems = false
-
-        add(disabled: statusLine(), to: menu)
-        if isOn, let d = offDeadline {
-            add(disabled: "⏱ \(remainingText(to: d)) 남음 — \(Self.hhmm(d))에 자동 꺼짐", to: menu)
-        }
-        menu.addItem(.separator())
-
-        if isOn {
-            addItem("끄기", #selector(turnOffFromMenu), to: menu)
-        } else {
-            addItem("켜기 (끌 때까지)", #selector(turnOnInfinite), to: menu)
-        }
-        addItem("1시간만 켜기", #selector(turnOnTimed(_:)), to: menu).tag = 3600
-        addItem("3시간만 켜기", #selector(turnOnTimed(_:)), to: menu).tag = 10800
-
-        menu.addItem(.separator())
-        let autoItem = addItem("로그인하면 자동 켜기 (허브용)", #selector(toggleAutoOn), to: menu)
-        autoItem.state = autoOnAtLogin ? .on : .off
-
-        menu.addItem(.separator())
-        add(disabled: "⚠️ 충전기 없어도 동작 — 켠 채 가방에 넣지만 말 것 (발열)", to: menu)
-        menu.addItem(.separator())
-        addItem("도파민 종료", #selector(quit), to: menu, key: "q")
-
-        // Transient menu: attach only while it tracks, so plain clicks keep toggling.
-        statusItem.menu = menu
-        statusItem.button?.performClick(nil)
-        statusItem.menu = nil
-    }
-
-    private func statusLine() -> String {
-        guard isOn else { return "꺼짐 — 평소대로 잠듦" }
-        if let t = onSince { return "켜짐 — \(Self.hhmm(t))부터 뚜껑 닫아도 안 잠듦" }
-        return "켜짐 — 뚜껑 닫아도 안 잠듦"
-    }
-
-    private func remainingText(to d: Date) -> String {
-        let m = max(0, Int(ceil(d.timeIntervalSinceNow / 60)))
-        if m >= 60 {
-            return m % 60 == 0 ? "\(m / 60)시간" : "\(m / 60)시간 \(m % 60)분"
-        }
-        return "\(m)분"
-    }
-
     private static func compactRemaining(to d: Date) -> String {
         let m = max(1, Int(ceil(d.timeIntervalSinceNow / 60)))
         return m >= 60 ? String(format: "%d:%02d", m / 60, m % 60) : "\(m)m"
-    }
-
-    private static func hhmm(_ d: Date) -> String {
-        let f = DateFormatter()
-        f.locale = Locale(identifier: "ko_KR")
-        f.dateFormat = "a h:mm"
-        return f.string(from: d)
-    }
-
-    @discardableResult
-    private func addItem(_ title: String, _ action: Selector, to menu: NSMenu, key: String = "") -> NSMenuItem {
-        let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
-        item.target = self
-        menu.addItem(item)
-        return item
-    }
-
-    private func add(disabled title: String, to menu: NSMenu) {
-        let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
-        item.isEnabled = false
-        menu.addItem(item)
     }
 }
